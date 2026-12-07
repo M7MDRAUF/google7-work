@@ -1,0 +1,8 @@
+{
+  "name": "ZadLoop",
+  "description": "Zero-LLM deterministic Greater Seattle / Puget Sound early-career technology job discovery platform with a durable 2-hour scheduler, full career URL and job-name accounting, Sound Transit GTFS geography guards, and portable Docker Compose support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

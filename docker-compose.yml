@@ -1,0 +1,142 @@
+# ZadLoop V3.1 Portable Local Development & Production Stack (Zero-LLM)
+# Prerequisites (W-15 / W-21):
+#   1. Copy .env.example to .env outside Git and set strong passwords (no defaults allowed).
+#   2. Keep this repository and any bind mounts outside OneDrive.
+#   3. On Windows, enable "Start Docker Desktop when you sign in to your computer".
+#   4. Named Docker volume "zadloop_pg18_data" keeps PG18 state safe outside OneDrive.
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: zadloop-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${SQL_DB_NAME:?SQL_DB_NAME must be set in .env}
+      POSTGRES_USER: ${SQL_ADMIN_USER:?SQL_ADMIN_USER must be set in .env}
+      POSTGRES_PASSWORD: ${SQL_ADMIN_PASSWORD:?SQL_ADMIN_PASSWORD must be set in .env}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=icu --icu-locale=en-US --auth-host=scram-sha-256"
+      TZ: UTC
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - zadloop_pg18_data:/var/lib/postgresql/data
+      - ./scripts/docker-init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SQL_ADMIN_USER:?SQL_ADMIN_USER required} -d ${SQL_DB_NAME:?SQL_DB_NAME required}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zadloop-migrate
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SQL_HOST: postgres
+      SQL_PORT: "5432"
+      SQL_DB_NAME: ${SQL_DB_NAME:?SQL_DB_NAME must be set in .env}
+      SQL_ADMIN_USER: ${SQL_ADMIN_USER:?SQL_ADMIN_USER must be set in .env}
+      SQL_ADMIN_PASSWORD: ${SQL_ADMIN_PASSWORD:?SQL_ADMIN_PASSWORD must be set in .env}
+      SQL_USER: ${SQL_USER:?SQL_USER must be set in .env}
+      SQL_PASSWORD: ${SQL_PASSWORD:?SQL_PASSWORD must be set in .env}
+      TZ: UTC
+    volumes:
+      - zadloop_pg18_backups:/var/backups/zadloop
+    command: ["sh", "./scripts/migrate-with-backup.sh"]
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zadloop-web
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      TZ: UTC
+      SQL_HOST: postgres
+      SQL_PORT: "5432"
+      SQL_DB_NAME: ${SQL_DB_NAME:?SQL_DB_NAME must be set in .env}
+      SQL_USER: ${SQL_USER:?SQL_USER must be set in .env}
+      SQL_PASSWORD: ${SQL_PASSWORD:?SQL_PASSWORD must be set in .env}
+      ZADLOOP_USER_AGENT_CONTACT: ${ZADLOOP_USER_AGENT_CONTACT:-owner@localhost}
+      USAJOBS_API_KEY: ${USAJOBS_API_KEY:-}
+      USAJOBS_USER_AGENT_EMAIL: ${USAJOBS_USER_AGENT_EMAIL:-}
+      ZADLOOP_CONNECTIVITY_PROBE_URL: ${ZADLOOP_CONNECTIVITY_PROBE_URL:-https://www.google.com/generate_204}
+      ZADLOOP_SCHEDULER_CADENCE_SECONDS: ${ZADLOOP_SCHEDULER_CADENCE_SECONDS:-7200}
+      ZADLOOP_MAX_RUN_DURATION_SECONDS: ${ZADLOOP_MAX_RUN_DURATION_SECONDS:-5400}
+      ZADLOOP_LOCAL_OWNER_MODE: ${ZADLOOP_LOCAL_OWNER_MODE:-true}
+      ZADLOOP_LOCAL_OWNER_EMAIL: ${ZADLOOP_LOCAL_OWNER_EMAIL:-owner@localhost}
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health/live || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker-scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zadloop-worker-scheduler
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      TZ: UTC
+      SQL_HOST: postgres
+      SQL_PORT: "5432"
+      SQL_DB_NAME: ${SQL_DB_NAME:?SQL_DB_NAME must be set in .env}
+      SQL_USER: ${SQL_USER:?SQL_USER must be set in .env}
+      SQL_PASSWORD: ${SQL_PASSWORD:?SQL_PASSWORD must be set in .env}
+      ZADLOOP_USER_AGENT_CONTACT: ${ZADLOOP_USER_AGENT_CONTACT:-owner@localhost}
+      USAJOBS_API_KEY: ${USAJOBS_API_KEY:-}
+      USAJOBS_USER_AGENT_EMAIL: ${USAJOBS_USER_AGENT_EMAIL:-}
+      ZADLOOP_CONNECTIVITY_PROBE_URL: ${ZADLOOP_CONNECTIVITY_PROBE_URL:-https://www.google.com/generate_204}
+      ZADLOOP_SCHEDULER_CADENCE_SECONDS: ${ZADLOOP_SCHEDULER_CADENCE_SECONDS:-7200}
+      ZADLOOP_MAX_RUN_DURATION_SECONDS: ${ZADLOOP_MAX_RUN_DURATION_SECONDS:-5400}
+    command: ["npx", "tsx", "src/runtime/worker-scheduler.ts"]
+
+  watchdog:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: zadloop-watchdog
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      TZ: UTC
+      SQL_HOST: postgres
+      SQL_PORT: "5432"
+      SQL_DB_NAME: ${SQL_DB_NAME:?SQL_DB_NAME must be set in .env}
+      SQL_USER: ${SQL_USER:?SQL_USER must be set in .env}
+      SQL_PASSWORD: ${SQL_PASSWORD:?SQL_PASSWORD must be set in .env}
+    command: ["npx", "tsx", "src/runtime/watchdog.ts"]
+
+volumes:
+  zadloop_pg18_data:
+    driver: local
+  zadloop_pg18_backups:
+    driver: local
